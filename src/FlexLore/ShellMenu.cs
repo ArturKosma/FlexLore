@@ -12,12 +12,14 @@ static class ShellMenu
     const string ItemMenu = "FlexLore.Item";             // for a clicked file, folder or drive: %1 is its path
     const string BackgroundMenu = "FlexLore.Background"; // for the empty space in a folder: %V is the folder
 
-    static readonly (string Key, string SubMenu)[] Hosts =
+    // SingleSelection hides the menu when several items are selected. The folder background has no
+    // selection at all, and Explorer hides a MultiSelectModel=Single verb there, so it must not get it.
+    static readonly (string Key, string SubMenu, bool SingleSelection)[] Hosts =
     {
-        (@"*\shell\Lore", ItemMenu),
-        (@"Directory\shell\Lore", ItemMenu),
-        (@"Drive\shell\Lore", ItemMenu),
-        (@"Directory\Background\shell\Lore", BackgroundMenu),
+        (@"*\shell\Lore", ItemMenu, true),
+        (@"Directory\shell\Lore", ItemMenu, true),
+        (@"Drive\shell\Lore", ItemMenu, true),
+        (@"Directory\Background\shell\Lore", BackgroundMenu, false),
     };
 
     // Subkeys sort by name, which sets the order in the menu.
@@ -38,13 +40,15 @@ static class ShellMenu
         foreach (string kind in AppIcon.Kinds) AppIcon.SaveIco(kind, Path.Combine(iconDir, kind + ".ico"));
 
         using var classes = Registry.CurrentUser.CreateSubKey(Classes);
-        foreach (var (key, subMenu) in Hosts)
+        foreach (var (key, subMenu, singleSelection) in Hosts)
         {
+            // Start clean, so values from an earlier registration (such as MultiSelectModel) don't linger.
+            classes.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
             using var parent = classes.CreateSubKey(key);
             parent.SetValue("MUIVerb", "Lore");
             parent.SetValue("Icon", Path.Combine(iconDir, "lore.ico"));
             parent.SetValue("ExtendedSubCommandsKey", subMenu);
-            parent.SetValue("MultiSelectModel", "Single");
+            if (singleSelection) parent.SetValue("MultiSelectModel", "Single");
         }
 
         WriteItems(classes, ItemMenu, exe, iconDir, "%1");
@@ -69,7 +73,7 @@ static class ShellMenu
     {
         using var classes = Registry.CurrentUser.OpenSubKey(Classes, writable: true);
         if (classes == null) return;
-        foreach (var (key, _) in Hosts) classes.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
+        foreach (var (key, _, _) in Hosts) classes.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
         classes.DeleteSubKeyTree(ItemMenu, throwOnMissingSubKey: false);
         classes.DeleteSubKeyTree(BackgroundMenu, throwOnMissingSubKey: false);
     }
