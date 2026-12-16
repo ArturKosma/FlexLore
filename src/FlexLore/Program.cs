@@ -3,12 +3,11 @@ namespace FlexLore;
 static class Program
 {
     const string Usage =
-        "FlexLore: a TortoiseSVN-style front end for Lore.\n\n" +
-        "FlexLore commit <path>\tCommit dialog for the repository holding <path>\n" +
-        "FlexLore update <path>\tSync that repository to the latest revision\n" +
-        "FlexLore browse <path>\tRepo-browser, opened at <path>\n" +
-        "FlexLore --register\tAdd the Lore menu to Explorer (current user)\n" +
-        "FlexLore --unregister\tRemove the Lore menu from Explorer";
+        "FlexLore --register\tAdd the Lore menu to Explorer\n" +
+        "FlexLore --unregister\tRemove it\n\n" +
+        "FlexLore commit <path>\n" +
+        "FlexLore update <path>\n" +
+        "FlexLore browse <path>";
 
     [STAThread]
     static int Main(string[] args)
@@ -23,7 +22,7 @@ static class Program
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.ToString(), "FlexLore", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(ex.Message, "FlexLore", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -34,13 +33,13 @@ static class Program
         if (cmd == "--register")
         {
             ShellMenu.Register();
-            Info("The Lore menu was added to Explorer's right-click menu.");
+            Info("Lore menu added.");
             return 0;
         }
         if (cmd == "--unregister")
         {
             ShellMenu.Unregister();
-            Info("The Lore menu was removed from Explorer's right-click menu.");
+            Info("Lore menu removed.");
             return 0;
         }
         if (args.Length < 2 || (cmd != "commit" && cmd != "update" && cmd != "browse"))
@@ -56,7 +55,7 @@ static class Program
         string root = Lore.FindRepositoryRoot(path);
         if (root == null)
         {
-            Warn($"{path}\n\nis not inside a Lore repository: there is no .lore folder here or in any folder above it.");
+            Warn($"Not a Lore project:\n{path}");
             return 3;
         }
 
@@ -70,7 +69,7 @@ static class Program
         using var mutex = new Mutex(false, "FlexLore-" + Lore.RepoKey(root));
         if (!mutex.WaitOne(0))
         {
-            Warn("A FlexLore commit or update is already running for this repository.");
+            Warn("Already running for this project.");
             return 4;
         }
         try

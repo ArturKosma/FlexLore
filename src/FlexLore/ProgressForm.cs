@@ -2,101 +2,181 @@ using System.Text.RegularExpressions;
 
 namespace FlexLore;
 
-/// <summary>Runs lore commands one after another and shows their output, like TortoiseSVN's progress dialog.</summary>
+/// <summary>
+/// Runs lore commands one after another. One big word says what is happening and then how it ended;
+/// lore's own output is folded away under "Details", and opens by itself when something fails.
+/// </summary>
 sealed class ProgressForm : BaseForm
 {
-    public sealed record Step(string Title, string[] Args);
+    /// <summary>One lore command; <paramref name="FailText"/>, if given, says what a failure here means for the user.</summary>
+    public sealed record Step(string[] Args, string FailText = null);
 
-    readonly string root;
+    readonly string root, doneTitle, failTitle;
     readonly IReadOnlyList<Step> steps;
-    readonly Func<string> describeSuccess;
+    readonly Label heading, detail;
+    readonly ProgressBar bar;
+    readonly LinkLabel toggle;
+    readonly Panel logCard;
     readonly TextBox log;
-    readonly Label status;
-    readonly Button ok;
+    readonly TableLayoutPanel top, bottom;
+    readonly Button close;
     readonly List<string> lines = new();
-    bool running;
+    bool running, detailsShown;
 
     public bool Succeeded { get; private set; }
 
-    public ProgressForm(string title, string root, IReadOnlyList<Step> steps, Func<string> describeSuccess)
+    public ProgressForm(string windowTitle, string root, IReadOnlyList<Step> steps, string busyTitle, string doneTitle, string failTitle)
     {
         this.root = root;
         this.steps = steps;
-        this.describeSuccess = describeSuccess;
-        Text = title;
+        this.doneTitle = doneTitle;
+        this.failTitle = failTitle;
+        Text = windowTitle;
         Icon = AppIcon.ForWindow("lore");
-        Size = new Size(780, 460);
-        MinimumSize = new Size(480, 280);
+        Size = new Size(600, 240);
+        MinimumSize = new Size(440, 200);
+
+        heading = new Label { AutoSize = true, Dock = DockStyle.Fill, Font = Theme.Title, Margin = new Padding(0, 0, 0, 4), Text = busyTitle };
+        detail = new Label { AutoSize = true, Dock = DockStyle.Fill, ForeColor = Theme.Muted, Margin = new Padding(0) };
+        bar = new ProgressBar { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 30, Dock = DockStyle.Fill, Height = 4, Margin = new Padding(0, 16, 0, 0) };
+        toggle = new LinkLabel
+        {
+            AutoSize = true,
+            Text = "Details",
+            LinkBehavior = LinkBehavior.HoverUnderline,
+            LinkColor = Theme.Muted,
+            VisitedLinkColor = Theme.Muted,
+            ActiveLinkColor = Theme.Text,
+            Margin = new Padding(0, 16, 0, 0),
+        };
+        toggle.LinkClicked += (_, _) => SetDetails(!detailsShown);
+
+        top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(24, 20, 24, 4) };
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        top.Controls.Add(heading, 0, 0);
+        top.Controls.Add(detail, 0, 1);
+        detail.Visible = false; // only the end result has a second line
+        top.Controls.Add(bar, 0, 2);
+        top.Controls.Add(toggle, 0, 3);
 
         log = new TextBox
         {
             Multiline = true,
             ReadOnly = true,
-            ScrollBars = ScrollBars.Both,
-            WordWrap = false,
+            ScrollBars = ScrollBars.Vertical,
+            WordWrap = true,
+            BorderStyle = BorderStyle.None,
             Dock = DockStyle.Fill,
-            Font = new Font("Consolas", 9.5f),
+            Font = Theme.Mono,
+            BackColor = Theme.Card,
+            ForeColor = Theme.Muted,
         };
-        status = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Text = "Working..." };
-        ok = MakeButton("OK", (_, _) => Close());
-        ok.Enabled = false;
-        AcceptButton = ok;
+        logCard = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Card, Padding = new Padding(10, 8, 0, 0), Visible = false };
+        logCard.Controls.Add(log);
+        var logArea = new Panel { Dock = DockStyle.Fill, Padding = new Padding(24, 8, 24, 0) };
+        logArea.Controls.Add(logCard);
 
-        var bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 2, Padding = new Padding(8, 6, 8, 8) };
+        close = MakeButton("Close", (_, _) => Close(), primary: true);
+        close.Enabled = false;
+        AcceptButton = close;
+        bottom = new TableLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, ColumnCount = 2, Padding = new Padding(24, 12, 24, 20) };
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bottom.Controls.Add(status, 0, 0);
-        bottom.Controls.Add(ok, 1, 0);
+        bottom.Controls.Add(close, 1, 0);
 
-        Controls.Add(log);
+        // Docking goes from the last control added to the first: bottom, then top, then the log fills the rest.
+        Controls.Add(logArea);
+        Controls.Add(top);
         Controls.Add(bottom);
+        DpiChanged += (_, _) => BeginInvoke(() => SetDetails(detailsShown));
+        EndSetup();
     }
 
     public static ProgressForm ForUpdate(string root) =>
-        new($"Update - {root}", root,
-            new[] { new Step("Update to the latest revision (lore sync)", new[] { "sync" }) },
-            () => Summary(root, "Update finished"));
+        new(WindowTitle("Update", root), root, new[] { new Step(new[] { "sync" }) },
+            busyTitle: "Updating…", doneTitle: "Up to date", failTitle: "Update failed");
 
-    /// <summary>"<paramref name="what"/>. At revision N on branch main."</summary>
-    public static string Summary(string root, string what)
+    protected override void OnLoad(EventArgs e)
     {
-        var state = Lore.Status(root, ".", scan: false, out _);
-        return $"{what}. At revision {state.Revision} on branch {state.BranchName}.";
+        base.OnLoad(e);
+        SetDetails(false);
+    }
+
+    /// <summary>
+    /// Folds lore's output away or brings it back. Folded, the window is just tall enough for its text and
+    /// button and only stretches sideways; unfolded, it grows to show the output and can be resized freely.
+    /// </summary>
+    void SetDetails(bool show)
+    {
+        detailsShown = show;
+        logCard.Visible = show;
+        int compact = Height - ClientSize.Height + top.Height + bottom.Height;
+        if (show)
+        {
+            MaximumSize = Size.Empty;
+            MinimumSize = new Size(MinimumSize.Width, compact + LogicalToDeviceUnits(120));
+            Height = Math.Max(Height, compact + LogicalToDeviceUnits(260));
+        }
+        else
+        {
+            MinimumSize = new Size(MinimumSize.Width, compact);
+            // A zero width would squash the window, so "no limit" sideways is the largest window Windows allows.
+            MaximumSize = new Size(SystemInformation.MaxWindowTrackSize.Width, compact);
+            Height = compact;
+        }
     }
 
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
         running = true;
-        bool success = await Task.Run(() =>
+        Step failed = await Task.Run(() =>
         {
             foreach (var step in steps)
             {
-                Append("> " + step.Title);
+                Append("> lore " + string.Join(" ", step.Args).Replace('\n', ' '));
                 int code = Lore.RunStreaming(root, step.Args, Append);
                 if (code != 0)
                 {
-                    Append($"Failed: lore exited with code {code}.");
-                    return false;
+                    Append($"lore stopped with error code {code}.");
+                    return step;
                 }
                 Append("");
             }
-            return true;
+            return null;
         });
-        string summary = success ? await Task.Run(describeSuccess) : FailureText();
+
+        long revision = failed == null ? await Task.Run(() => Lore.Status(root, ".", scan: false, out _).Revision) : 0;
         running = false;
-        Succeeded = success;
-        status.Text = summary;
-        if (!success) status.ForeColor = Color.IndianRed;
-        ok.Enabled = true;
-        ok.Focus();
+        Succeeded = failed == null;
+        bar.Visible = false;
+        if (Succeeded)
+        {
+            heading.Text = doneTitle;
+            detail.Text = revision > 0 ? $"Version {revision}" : "";
+        }
+        else
+        {
+            heading.Text = failTitle;
+            heading.ForeColor = Theme.Danger;
+            detail.Text = FailureText(failed);
+            detail.ForeColor = Theme.Text;
+        }
+        detail.Visible = detail.Text.Length > 0;
+        close.Enabled = true;
+        close.Focus();
+        SetDetails(detailsShown || !Succeeded); // the text changed height; a failure also opens the details
     }
 
-    string FailureText()
+    string FailureText(Step failed)
     {
         string all = string.Join("\n", lines).ToLowerInvariant();
         bool serverDown = all.Contains("connect") || all.Contains("unavailable") || all.Contains("timed out") || all.Contains("unreachable");
-        return serverDown ? "Failed: the Lore server did not answer. Is it running?" : "Failed. See the output above.";
+        // Otherwise nothing: the details open by themselves and show lore's own error.
+        var parts = new List<string>();
+        if (serverDown) parts.Add("Can't reach the Lore server.");
+        if (failed.FailText != null) parts.Add(failed.FailText);
+        return string.Join(" ", parts);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

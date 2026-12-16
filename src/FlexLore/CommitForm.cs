@@ -1,12 +1,15 @@
 namespace FlexLore;
 
-/// <summary>The commit dialog: tick changed files, write a message, then stage, commit and push them.</summary>
+/// <summary>The commit window: a message and the changed files to tick, then stage, commit and push them.</summary>
 sealed class CommitForm : BaseForm
 {
+    const string NotSent = "Saved on this PC, not sent.";
+
     readonly string root, scopeRel;
-    readonly Label header, banner, count;
+    readonly Label banner, emptyText;
     readonly TextBox message;
-    readonly ListView list;
+    readonly FlexList list;
+    readonly ImageList icons = ListIcons.Create();
     readonly CheckBox selectAll;
     readonly Button commit;
     RepoState state = new();
@@ -18,93 +21,89 @@ sealed class CommitForm : BaseForm
     {
         this.root = root;
         scopeRel = Lore.Rel(root, path);
-        Text = "Commit - " + path;
+        Text = WindowTitle("Commit", path);
         Icon = AppIcon.ForWindow("commit");
-        Size = new Size(860, 660);
-        MinimumSize = new Size(560, 440);
+        Size = new Size(760, 600);
+        MinimumSize = new Size(520, 420);
 
-        header = new Label { AutoSize = true, Text = "Commit to: " + root, Margin = new Padding(3, 4, 3, 4) };
-        banner = new Label { AutoSize = true, Visible = false, ForeColor = Color.DarkOrange, Margin = new Padding(3, 0, 3, 6) };
-        message = new TextBox { Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
-        message.TextChanged += (_, _) => UpdateCount();
+        banner = MakeBanner();
+        message = new TextBox { Multiline = true, AcceptsReturn = true };
+        message.TextChanged += (_, _) => UpdateState();
 
-        list = new ListView
-        {
-            View = View.Details,
-            CheckBoxes = true,
-            FullRowSelect = true,
-            HideSelection = false,
-            Dock = DockStyle.Fill,
-        };
-        list.Columns.Add("Path", 300);
-        list.Columns.Add("Status", 90);
-        list.Columns.Add("Extension", 80);
+        list = MakeList(icons, checkBoxes: true);
+        list.Columns.Add("File", 300);
+        list.Columns.Add("Change", 120);
         list.Columns.Add("Size", 90, HorizontalAlignment.Right);
         FitColumns(list, stretch: 0);
-        list.ItemChecked += (_, _) => { if (!settingChecks) UpdateCount(); };
+        list.ItemChecked += (_, _) => { if (!settingChecks) UpdateState(); };
         list.DoubleClick += (_, _) => OpenSelected();
+        list.Visible = false;
 
-        selectAll = new CheckBox { Text = "Select / deselect all", AutoSize = true, Checked = true, Anchor = AnchorStyles.Left };
+        // Shown in place of the list while it loads, and when there is nothing to commit.
+        emptyText = new Label
+        {
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter,
+            ForeColor = Theme.Muted,
+            BackColor = Theme.Card,
+            Text = "Loading…",
+        };
+        var listArea = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0) };
+        listArea.Controls.Add(list);
+        listArea.Controls.Add(emptyText);
+
+        selectAll = new CheckBox { Text = "All", AutoSize = true, Checked = true, Visible = false, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 16, 0) };
         selectAll.CheckedChanged += (_, _) => SetAllChecked(selectAll.Checked);
-        count = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(12, 0, 3, 0) };
-        commit = MakeButton("Commit", (_, _) => DoCommit());
-        commit.Enabled = false;
         var cancel = MakeButton("Cancel", (_, _) => Close());
         CancelButton = cancel;
+        commit = MakeButton("Commit", (_, _) => DoCommit(), primary: true);
+        commit.Enabled = false;
 
-        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 6, 0, 0) };
+        var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = new Padding(0, 14, 0, 0) };
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.Controls.Add(selectAll, 0, 0);
-        bottom.Controls.Add(count, 1, 0);
-        bottom.Controls.Add(commit, 2, 0);
-        bottom.Controls.Add(cancel, 3, 0);
+        bottom.Controls.Add(cancel, 2, 0);
+        bottom.Controls.Add(commit, 3, 0);
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(10) };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // header
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // banner
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // "Message:"
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 110));  // message
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // "Changes made"
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));   // list
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));       // buttons
+        var messageCard = MakeInputCard(message);
+        messageCard.Margin = new Padding(0, 0, 0, 16);
+
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(20, 16, 20, 16) };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // banner
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // "Message"
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 104)); // message, with the gap under it
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));  // files
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // buttons
         // Explicit rows: a hidden control (the banner) would otherwise give up its row and shift the rest up.
-        layout.Controls.Add(header, 0, 0);
-        layout.Controls.Add(banner, 0, 1);
-        layout.Controls.Add(new Label { Text = "Message:", AutoSize = true, Margin = new Padding(3, 4, 3, 2) }, 0, 2);
-        layout.Controls.Add(message, 0, 3);
-        layout.Controls.Add(new Label { Text = "Changes made (double-click a file to open it):", AutoSize = true, Margin = new Padding(3, 10, 3, 2) }, 0, 4);
-        layout.Controls.Add(list, 0, 5);
-        layout.Controls.Add(bottom, 0, 6);
+        layout.Controls.Add(banner, 0, 0);
+        layout.Controls.Add(MakeHeading("Message"), 0, 1);
+        layout.Controls.Add(messageCard, 0, 2);
+        layout.Controls.Add(listArea, 0, 3);
+        layout.Controls.Add(bottom, 0, 4);
         Controls.Add(layout);
+        EndSetup();
     }
 
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        count.Text = "Looking for changes...";
+        message.Focus(); // you can start typing while the files are being found
         string error = null;
         state = await Task.Run(() => Lore.Status(root, scopeRel, scan: true, out error));
+        if (IsDisposed) return;
         busy = false;
 
-        header.Text = $"Commit to: {Path.GetFileName(root)}, branch {state.BranchName}, revision {state.Revision}";
         if (error != null)
-            ShowBanner("Could not read the repository status: " + error);
+            ShowBanner(banner, error, error: true);
         else if (!state.RemoteAvailable)
-            ShowBanner("The Lore server is not reachable. Start it before committing.");
+            ShowBanner(banner, "Can't reach the Lore server.", error: true);
         else if (state.RemoteAhead)
-            ShowBanner($"The server has newer revisions (up to {state.RemoteRevision}). Run Update first, or the push will be rejected.");
+            ShowBanner(banner, "Newer changes on the server. Update first.");
 
         Fill();
-        message.Focus();
-    }
-
-    void ShowBanner(string text)
-    {
-        banner.Text = text;
-        banner.Visible = true;
     }
 
     static bool IsUnder(string path, string dir) => path.StartsWith(dir + "/", StringComparison.OrdinalIgnoreCase);
@@ -121,21 +120,17 @@ sealed class CommitForm : BaseForm
         foreach (var c in files.Concat(folders).OrderBy(c => c.Path, StringComparer.OrdinalIgnoreCase))
         {
             string shown = c.IsDirectory ? c.Path + "/" : c.Path;
-            if (c.FromPath.Length > 0) shown += $"   (from {c.FromPath})";
-            var item = new ListViewItem(shown) { Tag = c, Checked = !c.Conflict, UseItemStyleForSubItems = true };
+            if (c.FromPath.Length > 0) shown += $"   (was {c.FromPath})";
+            var item = new ListViewItem(shown, ListIcons.ForFile(icons, c.Path, c.IsDirectory)) { Tag = c, Checked = !c.Conflict };
             item.SubItems.Add(c.Status);
-            item.SubItems.Add(c.IsDirectory ? "" : Path.GetExtension(c.Path));
             item.SubItems.Add(c.IsDirectory || c.Action == "delete" ? "" : Fmt.Size(c.Size));
-            item.ForeColor = c.Conflict ? Color.IndianRed
-                : c.Action == "add" ? Color.MediumPurple
-                : c.Action == "delete" ? Color.Peru
-                : c.Action == "move" ? Color.SteelBlue
-                : list.ForeColor;
+            if (c.Conflict) item.ForeColor = Theme.Danger;
             list.Items.Add(item);
+            list.SetCellImage(item, 1, ListIcons.ForChange(c.Kind));
         }
         list.EndUpdate();
         settingChecks = false;
-        UpdateCount();
+        UpdateState();
     }
 
     void SetAllChecked(bool value)
@@ -143,29 +138,34 @@ sealed class CommitForm : BaseForm
         settingChecks = true;
         foreach (ListViewItem item in list.Items) item.Checked = value;
         settingChecks = false;
-        UpdateCount();
+        UpdateState();
     }
 
-    void UpdateCount()
+    /// <summary>Shows the list or the "nothing here" text; Commit works once there is a message and a ticked file.</summary>
+    void UpdateState()
     {
         if (busy) return;
-        int total = list.Items.Count, chosen = list.CheckedItems.Count;
+        int total = list.Items.Count;
+        list.Visible = selectAll.Visible = total > 0;
+        emptyText.Visible = total == 0;
+
         if (total == 0 && state.LocalAhead)
         {
-            // An earlier push failed: the commit exists locally but not on the server yet.
-            count.Text = "No new changes, but local commits are waiting to be pushed.";
-            commit.Text = "Push";
+            // An earlier push failed: the commit is on this PC but not on the server yet.
+            emptyText.Text = "Last commit not sent.";
+            commit.Text = "Send";
             commit.Enabled = true;
             return;
         }
-        count.Text = total == 0 ? "No changes to commit." : $"{chosen} of {total} selected";
-        commit.Enabled = chosen > 0 && message.Text.Trim().Length > 0;
+        emptyText.Text = "No changes.";
+        commit.Enabled = list.CheckedItems.Count > 0 && message.Text.Trim().Length > 0;
     }
 
     void PushOnly()
     {
-        var steps = new[] { new ProgressForm.Step("Send local commits to the server (lore push)", new[] { "push" }) };
-        using var progress = new ProgressForm("Push - " + root, root, steps, () => ProgressForm.Summary(root, "Push finished"));
+        var steps = new[] { new ProgressForm.Step(new[] { "push" }, NotSent) };
+        using var progress = new ProgressForm(WindowTitle("Commit", root), root, steps,
+            busyTitle: "Sending…", doneTitle: "Sent", failTitle: "Not sent");
         progress.ShowDialog(this);
         if (progress.Succeeded)
         {
@@ -214,12 +214,13 @@ sealed class CommitForm : BaseForm
         {
             var steps = new[]
             {
-                new ProgressForm.Step("Clear anything staged earlier (lore unstage)", new[] { "unstage", "." }),
-                new ProgressForm.Step($"Stage {chosen.Count} change(s) (lore stage)", new[] { "stage", "--targets", targetsFile }),
-                new ProgressForm.Step("Commit (lore commit)", new[] { "commit", text }),
-                new ProgressForm.Step("Send it to the server (lore push)", new[] { "push" }),
+                new ProgressForm.Step(new[] { "unstage", "." }),
+                new ProgressForm.Step(new[] { "stage", "--targets", targetsFile }),
+                new ProgressForm.Step(new[] { "commit", text }),
+                new ProgressForm.Step(new[] { "push" }, NotSent),
             };
-            using var progress = new ProgressForm("Commit - " + root, root, steps, () => ProgressForm.Summary(root, "Commit finished"));
+            using var progress = new ProgressForm(WindowTitle("Commit", root), root, steps,
+                busyTitle: "Committing…", doneTitle: "Committed", failTitle: "Commit failed");
             progress.ShowDialog(this);
             if (progress.Succeeded)
             {

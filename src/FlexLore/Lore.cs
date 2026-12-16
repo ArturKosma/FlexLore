@@ -37,14 +37,24 @@ sealed class Change
 
     public bool IsDirectory => Type == "directory";
 
+    /// <summary>The kind of change, as AppIcon.ChangeKinds names it: new, changed, deleted, moved, copied or conflict.</summary>
     // Lore reports a modified file as action "keep" with its dirty flag set.
+    public string Kind => Conflict ? "conflict" : Action switch
+    {
+        "add" => "new",
+        "delete" => "deleted",
+        "move" => "moved",
+        "copy" => "copied",
+        _ => "changed",
+    };
+
     public string Status => Conflict ? "Conflict" : Action switch
     {
-        "add" => "Added",
+        "add" => "New",
         "delete" => "Deleted",
         "move" => "Moved",
         "copy" => "Copied",
-        _ => "Modified",
+        _ => "Changed",
     };
 }
 
@@ -66,6 +76,17 @@ sealed class FileRevision
 
     // The address is "<content hash>-<context>"; `lore file info` reports the on-disk file's hash as localHash.
     public string ContentHash => Address.Split('-')[0];
+
+    /// <summary>The kind of change this revision made, as AppIcon.ChangeKinds names it; "" for a whole-project revision.</summary>
+    public string Kind => Action switch
+    {
+        "add" => "new",
+        "delete" => "deleted",
+        "move" => "moved",
+        "copy" => "copied",
+        "" => "",
+        _ => "changed",
+    };
 }
 
 sealed class RepoInfo
@@ -344,5 +365,6 @@ static class Fmt
         return unit == 0 ? $"{bytes} B" : $"{value:0.#} {units[unit]}";
     }
 
-    public static string Date(DateTime? date) => date?.ToString("yyyy-MM-dd HH:mm") ?? "";
+    /// <summary>Short date and time in the Windows format, as Explorer shows them.</summary>
+    public static string Date(DateTime? date) => date?.ToString("g") ?? "";
 }

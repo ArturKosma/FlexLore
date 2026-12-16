@@ -6,13 +6,15 @@ Right-click in Explorer and pick **Lore**:
 
 - **Commit...** lists the changed files under the clicked folder. Tick the ones you want, write a message, and FlexLore stages them, commits, and pushes to the server.
 - **Update** syncs the repository to the latest revision (`lore sync`).
-- **Repo-browser** shows folders, files and the revisions of the selected file:
-  - **Get Revision** puts the selected revision of the file on disk. Commit it to make it the latest again, or use **Revert to Latest**.
-  - **Open Revision** opens a read-only copy of that revision without touching your file.
-  - **Save Revision As...** writes that revision to another file.
-  - The **On disk** column marks the revision your file currently matches.
+- **Repo-browser** shows folders, files and the history of the selected file. The windows say "version" for a Lore revision:
+  - **Use this version** puts the selected version of the file on disk. Commit it to make it the latest again, or use **Restore latest**.
+  - **View** opens a read-only copy of that version without touching your file.
+  - **Save as...** writes that version to another file.
+  - The **On PC** column ticks the version your file currently matches.
 
 FlexLore is a thin layer over the `lore` command line (`lore -j` JSON output). It keeps no state of its own.
+
+The windows follow the Windows light or dark setting. While Update or Commit runs, lore's own output is under **Details**; it opens by itself when something fails.
 
 ## Requirements
 

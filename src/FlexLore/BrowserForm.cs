@@ -1,26 +1,24 @@
-using System.Runtime.InteropServices;
-
 namespace FlexLore;
 
 /// <summary>
 /// Repo-browser: folders on the left, the selected folder's files on the right, and below them the
-/// revisions of the selected file, from which any revision can be fetched onto disk.
+/// history of the selected file, from which any version can be put back on disk.
 /// </summary>
 sealed class BrowserForm : BaseForm
 {
     readonly string root, startPath;
-    readonly Label info, revTitle, revState;
+    readonly Label projectName, projectVersion, banner, historyTitle;
     readonly TreeView tree;
-    readonly ListView files, revisions;
+    readonly FlexList files, revisions;
     readonly SplitContainer mainSplit, rightSplit;
-    readonly Button getRevision, openRevision, saveRevision, revertLatest, openFile;
-    readonly Label statusText;
-    readonly ImageList icons = new() { ColorDepth = ColorDepth.Depth32Bit, ImageSize = SystemInformation.SmallIconSize };
+    readonly FlowLayoutPanel historyButtons;
+    readonly Button viewRevision, saveRevision, useRevision, restoreLatest;
+    readonly ImageList icons = ListIcons.Create();
     readonly System.Windows.Forms.Timer selectionDelay = new() { Interval = 150 };
 
     Dictionary<string, Change> changes = new(StringComparer.OrdinalIgnoreCase);
     string currentDir;              // full path of the folder whose files are listed
-    string historyRel = ".";        // relative path whose revisions are listed
+    string historyRel = ".";        // relative path whose history is listed
     bool historyIsFile;
     string historyLocalHash = "";   // hash of the file on disk, "" when it is missing
     List<FileRevision> history = new();
@@ -30,39 +28,56 @@ sealed class BrowserForm : BaseForm
     {
         this.root = root;
         this.startPath = startPath;
-        Text = "Repo-browser - " + root;
+        Text = WindowTitle("Repo-browser", root);
         Icon = AppIcon.ForWindow("browse");
         Size = new Size(1180, 780);
         MinimumSize = new Size(760, 480);
         KeyPreview = true;
 
-        // Top: repository summary and actions.
-        info = new Label { AutoSize = true, Anchor = AnchorStyles.Left, Text = root };
-        var top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4, Padding = new Padding(8, 6, 8, 4) };
+        // Top: the project's name and the things you do to the whole project.
+        projectName = new Label { AutoSize = true, Font = Theme.Title, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 10, 0), Text = NameOf(root) };
+        projectVersion = MakeHint();
+        banner = MakeBanner();
+        banner.Margin = new Padding(0, 12, 0, 0);
+        var top = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 5, Padding = new Padding(16, 14, 16, 14) };
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        top.Controls.Add(info, 0, 0);
-        top.Controls.Add(MakeButton("Refresh", async (_, _) => await RefreshState()), 1, 0);
-        top.Controls.Add(MakeButton("Update", (_, _) => DoUpdate()), 2, 0);
-        top.Controls.Add(MakeButton("Commit...", (_, _) => DoCommit()), 3, 0);
+        top.Controls.Add(projectName, 0, 0);
+        top.Controls.Add(projectVersion, 1, 0);
+        top.Controls.Add(MakeButton("Refresh", async (_, _) => await RefreshState()), 2, 0);
+        top.Controls.Add(MakeButton("Update", (_, _) => DoUpdate()), 3, 0);
+        top.Controls.Add(MakeButton("Commit", (_, _) => DoCommit(), primary: true), 4, 0);
+        top.Controls.Add(banner, 0, 1);
+        top.SetColumnSpan(banner, 5);
 
-        // Left: folders.
-        tree = new TreeView { Dock = DockStyle.Fill, HideSelection = false, ImageList = icons, ShowLines = false };
+        // Left: folders, on a card.
+        tree = new TreeView
+        {
+            Dock = DockStyle.Fill,
+            HideSelection = false,
+            ImageList = icons,
+            ShowLines = false,
+            FullRowSelect = true,
+            BorderStyle = BorderStyle.None,
+        };
         tree.BeforeExpand += (_, e) => FillChildren(e.Node);
         tree.AfterSelect += (_, e) => ShowFolder((string)e.Node.Tag, showHistory: true);
+        var treeCard = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Card, Padding = new Padding(4, 6, 4, 6) };
+        treeCard.Controls.Add(tree);
 
-        // Right top: files of the selected folder.
-        files = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, Dock = DockStyle.Fill, SmallImageList = icons };
+        // Right, top: the files of the selected folder.
+        files = MakeList(icons);
         files.Columns.Add("Name", 260);
-        files.Columns.Add("Status", 170);
+        files.Columns.Add("Status", 130);
         files.Columns.Add("Size", 90, HorizontalAlignment.Right);
-        files.Columns.Add("Modified", 130);
+        files.Columns.Add("Date modified", 150);
         FitColumns(files, stretch: 0);
         files.SelectedIndexChanged += (_, _) => { selectionDelay.Stop(); selectionDelay.Start(); };
         files.DoubleClick += (_, _) => OpenWorkingFile();
-        files.ContextMenuStrip = MakeMenu(("Open", OpenWorkingFile), ("Revert to Latest...", RevertToLatest));
+        files.ContextMenuStrip = MakeMenu(("Open", OpenWorkingFile), ("Restore latest", RestoreLatest));
         selectionDelay.Tick += (_, _) =>
         {
             // Selection changes arrive as deselect + select; wait for them to settle before asking lore.
@@ -71,52 +86,51 @@ sealed class BrowserForm : BaseForm
             else if (currentDir != null) ShowHistory(Lore.Rel(root, currentDir), isFile: false);
         };
 
-        // Right bottom: revisions of the selected file (or folder).
-        revTitle = new Label { AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(3, 6, 3, 2) };
-        revState = new Label { AutoSize = true, Margin = new Padding(3, 0, 3, 4) };
-        revisions = new ListView { View = View.Details, FullRowSelect = true, HideSelection = false, MultiSelect = false, Dock = DockStyle.Fill };
-        revisions.Columns.Add("Revision", 70, HorizontalAlignment.Right);
-        revisions.Columns.Add("On disk", 70);
-        revisions.Columns.Add("Date", 130);
-        revisions.Columns.Add("Action", 80);
+        // Right, bottom: the history of the selected file (or folder).
+        historyTitle = MakeHeading("");
+        historyTitle.Margin = new Padding(0, 0, 0, 8);
+        revisions = MakeList(icons);
+        revisions.Columns.Add("Version", 70, HorizontalAlignment.Right);
+        revisions.Columns.Add("On PC", 60, HorizontalAlignment.Center);
+        revisions.Columns.Add("Date", 140);
+        revisions.Columns.Add("Change", 110);
         revisions.Columns.Add("Size", 90, HorizontalAlignment.Right);
         revisions.Columns.Add("Message", 200);
         FitColumns(revisions, stretch: 5);
         revisions.SelectedIndexChanged += (_, _) => UpdateButtons();
-        revisions.DoubleClick += (_, _) => OpenRevision();
-        revisions.ContextMenuStrip = MakeMenu(("Get Revision", GetRevision), ("Open Revision", OpenRevision), ("Save Revision As...", SaveRevision));
+        revisions.DoubleClick += (_, _) => ViewRevision();
+        revisions.ContextMenuStrip = MakeMenu(("View", ViewRevision), ("Save as…", SaveRevision), ("Use this version", UseRevision));
 
-        getRevision = MakeButton("Get Revision", (_, _) => GetRevision());
-        openRevision = MakeButton("Open Revision", (_, _) => OpenRevision());
-        saveRevision = MakeButton("Save Revision As...", (_, _) => SaveRevision());
-        revertLatest = MakeButton("Revert to Latest...", (_, _) => RevertToLatest());
-        openFile = MakeButton("Open File", (_, _) => OpenWorkingFile());
-        var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 4, 0, 0) };
-        buttons.Controls.AddRange(new Control[] { getRevision, openRevision, saveRevision, revertLatest, openFile });
+        viewRevision = MakeButton("View", (_, _) => ViewRevision());
+        viewRevision.Margin = new Padding(0);
+        saveRevision = MakeButton("Save as…", (_, _) => SaveRevision());
+        useRevision = MakeButton("Use this version", (_, _) => UseRevision());
+        restoreLatest = MakeButton("Restore latest", (_, _) => RestoreLatest());
+        historyButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 12, 0, 0) };
+        historyButtons.Controls.AddRange(new Control[] { viewRevision, saveRevision, useRevision, restoreLatest });
 
-        var revPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
-        revPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        revPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        revPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        revPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        revPanel.Controls.Add(revTitle);
-        revPanel.Controls.Add(revState);
-        revPanel.Controls.Add(revisions);
-        revPanel.Controls.Add(buttons);
+        var historyPanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(0, 10, 0, 0) };
+        historyPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        historyPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        historyPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        historyPanel.Controls.Add(historyTitle, 0, 0);
+        historyPanel.Controls.Add(revisions, 0, 1);
+        historyPanel.Controls.Add(historyButtons, 0, 2);
 
+        // The gaps between the cards are the splitters: drag them to resize.
         rightSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
         rightSplit.Panel1.Controls.Add(files);
-        rightSplit.Panel2.Controls.Add(revPanel);
+        rightSplit.Panel2.Controls.Add(historyPanel);
         mainSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
-        mainSplit.Panel1.Controls.Add(tree);
+        mainSplit.Panel1.Controls.Add(treeCard);
         mainSplit.Panel2.Controls.Add(rightSplit);
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16, 0, 16, 16) };
+        body.Controls.Add(mainSplit);
 
-        statusText = new Label { Dock = DockStyle.Bottom, Height = 26, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Padding = new Padding(8, 0, 8, 0) };
-
-        Controls.Add(mainSplit);
+        Controls.Add(body);
         Controls.Add(top);
-        Controls.Add(statusText);
         UpdateButtons();
+        EndSetup();
     }
 
     static ContextMenuStrip MakeMenu(params (string Text, Action Run)[] items)
@@ -129,10 +143,12 @@ sealed class BrowserForm : BaseForm
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        mainSplit.SplitterWidth = LogicalToDeviceUnits(12);
+        rightSplit.SplitterWidth = LogicalToDeviceUnits(8);
         mainSplit.SplitterDistance = LogicalToDeviceUnits(280);
         rightSplit.SplitterDistance = rightSplit.Height * 45 / 100;
 
-        var rootNode = MakeFolderNode(root, Path.GetFileName(root.TrimEnd('\\')));
+        var rootNode = MakeFolderNode(root, NameOf(root));
         tree.Nodes.Add(rootNode);
         rootNode.Expand();
 
@@ -158,7 +174,8 @@ sealed class BrowserForm : BaseForm
 
     TreeNode MakeFolderNode(string dir, string text)
     {
-        var node = new TreeNode(text) { Tag = dir, ImageKey = IconKey("", folder: true), SelectedImageKey = IconKey("", folder: true) };
+        string folderIcon = ListIcons.ForFile(icons, "", folder: true);
+        var node = new TreeNode(text) { Tag = dir, ImageKey = folderIcon, SelectedImageKey = folderIcon };
         if (SubFolders(dir).Any()) node.Nodes.Add(new TreeNode("...")); // placeholder until expanded
         return node;
     }
@@ -219,49 +236,38 @@ sealed class BrowserForm : BaseForm
                 string rel = Lore.Rel(root, path);
                 onDisk.Add(rel);
                 changes.TryGetValue(rel, out var change);
-                var item = new ListViewItem(file.Name, IconKey(file.Name, folder: false)) { Tag = rel };
-                item.SubItems.Add(StatusText(change));
+                var item = new ListViewItem(file.Name, ListIcons.ForFile(icons, file.Name, folder: false)) { Tag = rel };
+                item.SubItems.Add(change?.Status ?? "");
                 item.SubItems.Add(Fmt.Size(file.Length));
-                item.SubItems.Add(file.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
-                Colour(item, change);
-                files.Items.Add(item);
+                item.SubItems.Add(Fmt.Date(file.LastWriteTime));
+                AddFile(item, change);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            statusText.Text = ex.Message;
+            ShowBanner(banner, ex.Message, error: true);
         }
 
-        // Files Lore tracks but that are missing on disk stay listed, so their revisions can be fetched back.
+        // Files Lore tracks but that are missing on disk stay listed, so their history can bring them back.
         foreach (var change in changes.Values.Where(c => c.Action == "delete" && Lore.ParentRel(c.Path) == relDir && !onDisk.Contains(c.Path)))
         {
-            var item = new ListViewItem(Path.GetFileName(change.Path), IconKey(change.Path, folder: false)) { Tag = change.Path };
-            item.SubItems.Add(StatusText(change));
+            var item = new ListViewItem(Path.GetFileName(change.Path), ListIcons.ForFile(icons, change.Path, folder: false)) { Tag = change.Path };
+            item.SubItems.Add(change.Status);
             item.SubItems.Add("");
             item.SubItems.Add("");
-            Colour(item, change);
-            files.Items.Add(item);
+            AddFile(item, change);
         }
         files.EndUpdate();
 
         if (showHistory) ShowHistory(relDir, isFile: false);
     }
 
-    static string StatusText(Change change) => change == null ? "" : change.Conflict ? "Conflict" : change.Action switch
+    /// <summary>Adds a file row; a changed file gets its change symbol in the Status column, a conflict also red text.</summary>
+    void AddFile(ListViewItem item, Change change)
     {
-        "add" => "Not committed yet",
-        "delete" => "Missing (deleted on disk)",
-        "move" => "Moved",
-        _ => "Modified",
-    };
-
-    void Colour(ListViewItem item, Change change)
-    {
-        if (change == null) return;
-        item.ForeColor = change.Conflict ? Color.IndianRed
-            : change.Action == "add" ? Color.MediumPurple
-            : change.Action == "delete" ? Color.Peru
-            : Color.SteelBlue;
+        if (change?.Conflict == true) item.ForeColor = Theme.Danger;
+        files.Items.Add(item);
+        if (change != null) files.SetCellImage(item, 1, ListIcons.ForChange(change.Kind));
     }
 
     void SelectFile(string rel)
@@ -280,7 +286,6 @@ sealed class BrowserForm : BaseForm
     /// <summary>Re-reads lore's status, then redraws the folder and history, keeping the selection.</summary>
     async Task RefreshState()
     {
-        statusText.Text = "Scanning for changes...";
         string error = null;
         RepoInfo repo = null;
         var state = await Task.Run(() =>
@@ -294,14 +299,19 @@ sealed class BrowserForm : BaseForm
             .GroupBy(c => c.Path, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-        string server = !state.RemoteAvailable ? "    The server is not reachable."
-            : state.RemoteAhead ? $"    The server has revision {state.RemoteRevision}: Update to get it."
-            : "";
-        info.Text = $"{repo.Name}    {repo.RemoteUrl}    branch {state.BranchName}, revision {state.Revision}{server}";
+        projectName.Text = repo.Name;
         tree.Nodes[0].Text = repo.Name;
-        statusText.Text = error != null ? "Could not read the status: " + error
-            : changes.Count == 0 ? "No local changes."
-            : $"{changes.Count} local change(s). Commit... sends them to Lore.";
+        // "version 3 · 2 changed" next to the name; the changed files themselves are blue in the list.
+        projectVersion.Text = (state.Revision > 0 ? $"version {state.Revision}" : "")
+            + (changes.Count > 0 ? $"  ·  {changes.Count} changed" : "");
+        if (error != null)
+            ShowBanner(banner, error, error: true);
+        else if (!state.RemoteAvailable)
+            ShowBanner(banner, "Can't reach the Lore server.", error: true);
+        else if (state.RemoteAhead)
+            ShowBanner(banner, "Newer changes on the server.");
+        else
+            banner.Visible = false;
 
         string selected = files.SelectedItems.Count > 0 ? (string)files.SelectedItems[0].Tag : null;
         if (currentDir != null)
@@ -311,7 +321,7 @@ sealed class BrowserForm : BaseForm
         }
     }
 
-    // ---- Revisions ----
+    // ---- History ----
 
     async void ShowHistory(string rel, bool isFile)
     {
@@ -320,8 +330,7 @@ sealed class BrowserForm : BaseForm
         historyIsFile = isFile;
         history = new List<FileRevision>();
         historyLocalHash = "";
-        revTitle.Text = isFile ? "Revisions of " + rel : rel == "." ? "Revisions of the repository" : "Revisions of folder " + rel;
-        revState.Text = "Loading...";
+        historyTitle.Text = isFile ? Path.GetFileName(rel) : rel == "." ? projectName.Text : Path.GetFileName(rel);
         revisions.Items.Clear();
         UpdateButtons();
 
@@ -342,16 +351,17 @@ sealed class BrowserForm : BaseForm
         {
             bool onDisk = IsOnDisk(rev);
             var item = new ListViewItem(rev.Number.ToString()) { Tag = rev };
-            item.SubItems.Add(onDisk ? "yes" : "");
+            item.SubItems.Add(onDisk ? "✓" : "");
             item.SubItems.Add(Fmt.Date(rev.Date));
             item.SubItems.Add(ActionText(rev.Action));
             item.SubItems.Add(!isFile || rev.Action == "delete" ? "" : Fmt.Size(rev.Size));
             item.SubItems.Add(rev.Message.Replace('\n', ' '));
             if (onDisk) item.Font = new Font(revisions.Font, FontStyle.Bold);
             revisions.Items.Add(item);
+            if (rev.Kind.Length > 0) revisions.SetCellImage(item, 3, ListIcons.ForChange(rev.Kind));
         }
         revisions.EndUpdate();
-        revState.Text = Describe(error);
+        if (error != null) ShowBanner(banner, error, error: true);
         UpdateButtons();
     }
 
@@ -365,56 +375,35 @@ sealed class BrowserForm : BaseForm
         "move" => "Moved",
         "copy" => "Copied",
         "" => "",
-        _ => "Modified",
+        _ => "Changed",
     };
-
-    string Describe(string error)
-    {
-        if (error != null) return "Could not read the history: " + error;
-        if (history.Count == 0) return historyIsFile ? "Not in Lore yet. Commit it to start its history." : "No revisions yet.";
-        if (!historyIsFile) return $"{history.Count} revision(s). Select a file to see its own revisions.";
-
-        var latest = history[0];
-        bool exists = historyLocalHash.Length > 0;
-        if (latest.Action == "delete" && !exists)
-            return $"Deleted in revision {latest.Number}. Get Revision on an older revision brings it back.";
-        if (!exists)
-            return "Missing on disk. Revert to Latest restores it, or Get Revision restores an older revision.";
-        var match = history.FirstOrDefault(IsOnDisk);
-        if (match == null)
-            return "On disk: your own changes, not in any revision yet. Commit them, or replace them with Get Revision / Revert to Latest.";
-        if (match == latest)
-            return $"On disk: revision {match.Number}, the latest.";
-        return $"On disk: revision {match.Number}, older than the latest ({latest.Number}). Commit it to make it the latest again, or Revert to Latest.";
-    }
 
     FileRevision SelectedRevision => revisions.SelectedItems.Count > 0 ? (FileRevision)revisions.SelectedItems[0].Tag : null;
 
     void UpdateButtons()
     {
+        // The buttons are about one file's versions, so a folder's history has none.
+        historyButtons.Visible = historyIsFile;
         var rev = SelectedRevision;
         bool canFetch = historyIsFile && rev != null && rev.Action != "delete";
-        getRevision.Enabled = canFetch;
-        openRevision.Enabled = canFetch;
+        viewRevision.Enabled = canFetch;
         saveRevision.Enabled = canFetch;
+        useRevision.Enabled = canFetch;
 
-        bool exists = historyIsFile && File.Exists(Lore.Full(root, historyRel));
         var latest = history.Count > 0 ? history[0] : null;
-        revertLatest.Enabled = historyIsFile && latest != null && latest.Action != "delete" && !IsOnDisk(latest);
-        openFile.Enabled = exists;
+        restoreLatest.Enabled = historyIsFile && latest != null && latest.Action != "delete" && !IsOnDisk(latest);
     }
 
-    async void GetRevision()
+    async void UseRevision()
     {
         var rev = SelectedRevision;
         if (rev == null || !historyIsFile || rev.Action == "delete") return;
-        string rel = historyRel, full = Lore.Full(root, rel);
+        string rel = historyRel, full = Lore.Full(root, rel), name = Path.GetFileName(rel);
 
         bool ownChanges = historyLocalHash.Length > 0 && !history.Any(IsOnDisk);
-        if (ownChanges && !Program.Confirm(this, $"{rel} has changes that are not in Lore.\n\nReplace them with revision {rev.Number}? Your changes will be lost."))
+        if (ownChanges && !Program.Confirm(this, $"Replace your changes to {name} with version {rev.Number}?"))
             return;
 
-        statusText.Text = $"Getting revision {rev.Number} of {rel}...";
         UseWaitCursor = true;
         string scratch = Path.Combine(Path.GetTempPath(), "FlexLore", Guid.NewGuid().ToString("N"));
         string temp = Path.Combine(scratch, Path.GetFileName(full));
@@ -424,7 +413,7 @@ sealed class BrowserForm : BaseForm
             var result = await Task.Run(() => Lore.WriteRevision(root, rel, rev.Signature, temp));
             if (!result.Ok)
             {
-                Program.Error(this, $"lore could not write revision {rev.Number}:\n{result.Error}");
+                Program.Error(this, $"Couldn't get version {rev.Number}.\n\n{result.Error}");
                 return;
             }
             // Written aside first, so a failed fetch never leaves a half-written file in the repository.
@@ -433,11 +422,10 @@ sealed class BrowserForm : BaseForm
                 Directory.CreateDirectory(Path.GetDirectoryName(full));
                 File.Copy(temp, full, overwrite: true);
             });
-            statusText.Text = $"{rel} is now revision {rev.Number}.";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Program.Error(this, $"Could not replace {full}. Is it open in another program?\n\n{ex.Message}");
+            Program.Error(this, $"Couldn't replace {name}.\n\n{ex.Message}");
             return;
         }
         finally
@@ -448,14 +436,14 @@ sealed class BrowserForm : BaseForm
         await RefreshState();
     }
 
-    async void OpenRevision()
+    async void ViewRevision()
     {
         var rev = SelectedRevision;
         if (rev == null || !historyIsFile || rev.Action == "delete") return;
         string rel = historyRel;
-        // A read-only copy per repository, path and revision; a revision's content never changes, so it is reused.
+        // A read-only copy per repository, path and version; a version's content never changes, so it is reused.
         string dir = Path.Combine(Path.GetTempPath(), "FlexLore", "revisions", Lore.RepoKey(root + "|" + rel), "r" + rev.Number);
-        string name = Path.GetFileNameWithoutExtension(rel) + $" (r{rev.Number})" + Path.GetExtension(rel);
+        string name = Path.GetFileNameWithoutExtension(rel) + $" (version {rev.Number})" + Path.GetExtension(rel);
         string dest = Path.Combine(dir, name);
         if (!File.Exists(dest))
         {
@@ -465,7 +453,7 @@ sealed class BrowserForm : BaseForm
             UseWaitCursor = false;
             if (!result.Ok)
             {
-                Program.Error(this, $"lore could not write revision {rev.Number}:\n{result.Error}");
+                Program.Error(this, $"Couldn't get version {rev.Number}.\n\n{result.Error}");
                 return;
             }
             File.SetAttributes(dest, FileAttributes.ReadOnly);
@@ -480,7 +468,8 @@ sealed class BrowserForm : BaseForm
         string rel = historyRel, full = Lore.Full(root, rel);
         using var dialog = new SaveFileDialog
         {
-            FileName = Path.GetFileNameWithoutExtension(full) + $".r{rev.Number}" + Path.GetExtension(full),
+            Title = $"Save version {rev.Number}",
+            FileName = Path.GetFileNameWithoutExtension(full) + $" (version {rev.Number})" + Path.GetExtension(full),
             InitialDirectory = Path.GetDirectoryName(full),
             Filter = "All files (*.*)|*.*",
             OverwritePrompt = true,
@@ -489,18 +478,19 @@ sealed class BrowserForm : BaseForm
         UseWaitCursor = true;
         var result = await Task.Run(() => Lore.WriteRevision(root, rel, rev.Signature, dialog.FileName));
         UseWaitCursor = false;
-        if (!result.Ok) Program.Error(this, $"lore could not write revision {rev.Number}:\n{result.Error}");
-        else statusText.Text = $"Saved revision {rev.Number} as {dialog.FileName}.";
+        if (!result.Ok) Program.Error(this, $"Couldn't save version {rev.Number}.\n\n{result.Error}");
     }
 
-    async void RevertToLatest()
+    async void RestoreLatest()
     {
-        if (!historyIsFile || history.Count == 0) return;
-        string rel = historyRel;
-        if (!Program.Confirm(this, $"Discard the version of {rel} on disk and restore revision {history[0].Number} from Lore?"))
+        if (!historyIsFile || history.Count == 0 || history[0].Action == "delete") return;
+        string rel = historyRel, name = Path.GetFileName(rel);
+        // A missing file has nothing to lose, so it comes back without asking.
+        if (File.Exists(Lore.Full(root, rel)) &&
+            !Program.Confirm(this, $"Undo your changes to {name}?"))
             return;
         var result = await Task.Run(() => Lore.Reset(root, rel));
-        if (!result.Ok) Program.Error(this, "lore could not restore the file:\n" + result.Error);
+        if (!result.Ok) Program.Error(this, $"Couldn't restore {name}.\n\n{result.Error}");
         await RefreshState();
     }
 
@@ -511,7 +501,7 @@ sealed class BrowserForm : BaseForm
         if (File.Exists(full)) OpenWithShell(this, full);
     }
 
-    // ---- Repository actions ----
+    // ---- Project actions ----
 
     async void DoUpdate()
     {
@@ -524,46 +514,4 @@ sealed class BrowserForm : BaseForm
         using (var form = new CommitForm(root, currentDir ?? root)) form.ShowDialog(this);
         await RefreshState();
     }
-
-    // ---- Shell icons ----
-
-    string IconKey(string name, bool folder)
-    {
-        string key = folder ? "<folder>" : Path.GetExtension(name).ToLowerInvariant();
-        if (icons.Images.ContainsKey(key)) return key;
-
-        // By file type only (no disk access), so it also works for files missing on disk.
-        var sfi = new SHFILEINFO();
-        SHGetFileInfo(folder ? "folder" : "file" + key, folder ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL,
-            ref sfi, (uint)Marshal.SizeOf<SHFILEINFO>(), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-        if (sfi.hIcon != IntPtr.Zero)
-        {
-            using (var icon = Icon.FromHandle(sfi.hIcon)) icons.Images.Add(key, icon.ToBitmap());
-            DestroyIcon(sfi.hIcon);
-        }
-        else
-        {
-            icons.Images.Add(key, new Bitmap(icons.ImageSize.Width, icons.ImageSize.Height));
-        }
-        return key;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct SHFILEINFO
-    {
-        public IntPtr hIcon;
-        public int iIcon;
-        public uint dwAttributes;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szDisplayName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string szTypeName;
-    }
-
-    const uint SHGFI_ICON = 0x100, SHGFI_SMALLICON = 0x1, SHGFI_USEFILEATTRIBUTES = 0x10;
-    const uint FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_NORMAL = 0x80;
-
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    static extern IntPtr SHGetFileInfo(string path, uint attributes, ref SHFILEINFO info, uint size, uint flags);
-
-    [DllImport("user32.dll")]
-    static extern bool DestroyIcon(IntPtr handle);
 }

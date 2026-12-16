@@ -37,7 +37,11 @@ static class ShellMenu
         string exe = Environment.ProcessPath;
         string iconDir = Path.Combine(Path.GetDirectoryName(exe), "icons");
         Directory.CreateDirectory(iconDir);
-        foreach (string kind in AppIcon.Kinds) AppIcon.SaveIco(kind, Path.Combine(iconDir, kind + ".ico"));
+        foreach (string old in Directory.GetFiles(iconDir, "*.ico"))
+        {
+            try { File.Delete(old); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        foreach (string kind in AppIcon.Kinds) AppIcon.SaveIco(kind, IconFile(iconDir, kind));
 
         using var classes = Registry.CurrentUser.CreateSubKey(Classes);
         foreach (var (key, subMenu, singleSelection) in Hosts)
@@ -46,7 +50,7 @@ static class ShellMenu
             classes.DeleteSubKeyTree(key, throwOnMissingSubKey: false);
             using var parent = classes.CreateSubKey(key);
             parent.SetValue("MUIVerb", "Lore");
-            parent.SetValue("Icon", Path.Combine(iconDir, "lore.ico"));
+            parent.SetValue("Icon", IconFile(iconDir, "lore"));
             parent.SetValue("ExtendedSubCommandsKey", subMenu);
             if (singleSelection) parent.SetValue("MultiSelectModel", "Single");
         }
@@ -55,6 +59,9 @@ static class ShellMenu
         WriteItems(classes, BackgroundMenu, exe, iconDir, "%V");
     }
 
+    // Versioned names, so Explorer's icon cache picks up a new design (see AppIcon.Version).
+    static string IconFile(string iconDir, string kind) => Path.Combine(iconDir, $"{kind}-v{AppIcon.Version}.ico");
+
     static void WriteItems(RegistryKey classes, string subMenu, string exe, string iconDir, string pathArg)
     {
         classes.DeleteSubKeyTree(subMenu, throwOnMissingSubKey: false);
@@ -62,7 +69,7 @@ static class ShellMenu
         {
             using var key = classes.CreateSubKey($@"{subMenu}\shell\{item.Key}");
             key.SetValue("MUIVerb", item.Text);
-            key.SetValue("Icon", Path.Combine(iconDir, item.Icon + ".ico"));
+            key.SetValue("Icon", IconFile(iconDir, item.Icon));
             if (item.SeparatorBefore) key.SetValue("CommandFlags", EcfSeparatorBefore, RegistryValueKind.DWord);
             using var command = key.CreateSubKey("command");
             command.SetValue("", $"\"{exe}\" {item.Verb} \"{pathArg}\"");
