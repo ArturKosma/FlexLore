@@ -92,6 +92,7 @@ sealed class CommitForm : BaseForm
         base.OnShown(e);
         message.Focus(); // you can start typing while the files are being found
         string error = null;
+        if (LoreServer.WillStart(root)) ShowBanner(banner, "Starting the Lore server…");
         state = await Task.Run(() => Lore.Status(root, scopeRel, scan: true, out error));
         if (IsDisposed) return;
         busy = false;
@@ -99,9 +100,11 @@ sealed class CommitForm : BaseForm
         if (error != null)
             ShowBanner(banner, error, error: true);
         else if (!state.RemoteAvailable)
-            ShowBanner(banner, "Can't reach the Lore server.", error: true);
+            ShowBanner(banner, LoreServer.Failure ?? "Can't reach the Lore server.", error: true);
         else if (state.RemoteAhead)
             ShowBanner(banner, "Newer changes on the server. Update first.");
+        else
+            banner.Visible = false;
 
         Fill();
     }

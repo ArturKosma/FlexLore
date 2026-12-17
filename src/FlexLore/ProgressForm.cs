@@ -11,7 +11,7 @@ sealed class ProgressForm : BaseForm
     /// <summary>One lore command; <paramref name="FailText"/>, if given, says what a failure here means for the user.</summary>
     public sealed record Step(string[] Args, string FailText = null);
 
-    readonly string root, doneTitle, failTitle;
+    readonly string root, busyTitle, doneTitle, failTitle;
     readonly IReadOnlyList<Step> steps;
     readonly Label heading, detail;
     readonly ProgressBar bar;
@@ -29,6 +29,7 @@ sealed class ProgressForm : BaseForm
     {
         this.root = root;
         this.steps = steps;
+        this.busyTitle = busyTitle;
         this.doneTitle = doneTitle;
         this.failTitle = failTitle;
         Text = windowTitle;
@@ -130,6 +131,13 @@ sealed class ProgressForm : BaseForm
     {
         base.OnShown(e);
         running = true;
+        if (LoreServer.WillStart(root))
+        {
+            // The first step would start it anyway; this way the heading says what the wait is for.
+            heading.Text = "Starting the Lore server…";
+            await Task.Run(() => LoreServer.EnsureRunning(root, Append));
+            heading.Text = busyTitle;
+        }
         Step failed = await Task.Run(() =>
         {
             foreach (var step in steps)

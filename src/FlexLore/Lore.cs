@@ -97,23 +97,24 @@ sealed class RepoInfo
 /// <summary>Runs the lore CLI and reads its JSON output.</summary>
 static class Lore
 {
-    public static readonly string Exe = FindExe();
+    public static readonly string Exe = FindTool("lore.exe") ?? "lore.exe";
 
-    static string FindExe()
+    /// <summary>A Lore program (lore.exe, loreserver.exe) in %USERPROFILE%\bin or on PATH; null if neither has it.</summary>
+    public static string FindTool(string name)
     {
-        // Epic's install script puts lore.exe in %USERPROFILE%\bin.
-        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "bin", "lore.exe");
+        // Epic's install script puts lore.exe and loreserver.exe in %USERPROFILE%\bin.
+        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "bin", name);
         if (File.Exists(installed)) return installed;
         foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
-                string candidate = Path.Combine(dir.Trim(), "lore.exe");
+                string candidate = Path.Combine(dir.Trim(), name);
                 if (File.Exists(candidate)) return candidate;
             }
             catch (ArgumentException) { }
         }
-        return "lore.exe";
+        return null;
     }
 
     /// <summary>The folder holding <c>.lore</c> at or above <paramref name="path"/>, or null.</summary>
@@ -169,6 +170,7 @@ static class Lore
     /// <summary>Runs <c>lore -j args</c> and collects its JSON events.</summary>
     public static LoreResult Run(string root, params string[] args)
     {
+        string serverProblem = LoreServer.EnsureRunning(root);
         var result = new LoreResult();
         using var p = Process.Start(StartInfo(root, args, json: true));
         Task<string> stderr = p.StandardError.ReadToEndAsync();
@@ -195,6 +197,7 @@ static class Lore
         result.ExitCode = p.ExitCode;
         if (!result.Ok && result.Error.Length == 0) result.Error = stderr.Result.Trim();
         if (!result.Ok && result.Error.Length == 0) result.Error = $"lore exited with code {result.ExitCode}.";
+        if (!result.Ok && serverProblem != null) result.Error = serverProblem + "\n" + result.Error;
         return result;
     }
 
@@ -203,6 +206,8 @@ static class Lore
     /// <summary>Runs <c>lore -P args</c>, passing each output line to <paramref name="onLine"/> as it arrives.</summary>
     public static int RunStreaming(string root, IEnumerable<string> args, Action<string> onLine)
     {
+        string serverProblem = LoreServer.EnsureRunning(root, onLine);
+        if (serverProblem != null) onLine(serverProblem);
         using var p = new Process { StartInfo = StartInfo(root, args, json: false) };
         p.OutputDataReceived += (_, e) => { if (e.Data != null) onLine(Ansi.Replace(e.Data, "")); };
         p.ErrorDataReceived += (_, e) => { if (e.Data != null) onLine(Ansi.Replace(e.Data, "")); };

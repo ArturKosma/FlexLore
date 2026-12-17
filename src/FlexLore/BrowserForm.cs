@@ -288,6 +288,7 @@ sealed class BrowserForm : BaseForm
     {
         string error = null;
         RepoInfo repo = null;
+        if (LoreServer.WillStart(root)) ShowBanner(banner, "Starting the Lore server…");
         var state = await Task.Run(() =>
         {
             repo = Lore.Info(root);
@@ -307,7 +308,7 @@ sealed class BrowserForm : BaseForm
         if (error != null)
             ShowBanner(banner, error, error: true);
         else if (!state.RemoteAvailable)
-            ShowBanner(banner, "Can't reach the Lore server.", error: true);
+            ShowBanner(banner, LoreServer.Failure ?? "Can't reach the Lore server.", error: true);
         else if (state.RemoteAhead)
             ShowBanner(banner, "Newer changes on the server.");
         else

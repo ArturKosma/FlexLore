@@ -20,7 +20,19 @@ The windows follow the Windows light or dark setting. While Update or Commit run
 
 - Windows 10 or 11, with the .NET 10 Desktop Runtime.
 - The Lore CLI (`lore.exe`). FlexLore looks in `%USERPROFILE%\bin` (where Epic's install script puts it), then on `PATH`.
-- A running Lore server for commit, update and history.
+- A Lore server for commit, update and history.
+
+## Starting the server
+
+When a repository's server is on this PC (its remote is `lore://127.0.0.1:…` or `lore://localhost:…`) and isn't running, FlexLore starts it before any Lore operation. It runs `loreserver.exe` (from `%USERPROFILE%\bin` or `PATH`) with the config folder named by `LORE_CONFIG_PATH`, in a minimized **Lore server** window. The server keeps running after FlexLore closes; stop it with Ctrl+C in that window.
+
+Set `LORE_CONFIG_PATH` once, to the folder you would pass to `loreserver.exe --config`:
+
+```powershell
+[Environment]::SetEnvironmentVariable('LORE_CONFIG_PATH', 'C:\LoreServer\config', 'User')
+```
+
+A server on another PC is left alone.
 
 ## Build
 
