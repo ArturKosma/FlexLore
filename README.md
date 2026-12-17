@@ -24,13 +24,17 @@ The windows follow the Windows light or dark setting. While Update or Commit run
 
 ## Starting the server
 
-When a repository's server is on this PC (its remote is `lore://127.0.0.1:…` or `lore://localhost:…`) and isn't running, FlexLore starts it before any Lore operation. It runs `loreserver.exe` (from `%USERPROFILE%\bin` or `PATH`) with the config folder named by `LORE_CONFIG_PATH`, in a minimized **Lore server** window. The server keeps running after FlexLore closes; stop it with Ctrl+C in that window.
+When a repository's server is on this PC (its remote is `lore://127.0.0.1:…` or `lore://localhost:…`) and isn't running, FlexLore starts it before any Lore operation. It runs `loreserver.exe` (from `%USERPROFILE%\bin` or `PATH`) with the config folder named by `LORE_CONFIG_PATH`, in the background with no window. The server keeps running after FlexLore closes.
 
 Set `LORE_CONFIG_PATH` once, to the folder you would pass to `loreserver.exe --config`:
 
 ```powershell
 [Environment]::SetEnvironmentVariable('LORE_CONFIG_PATH', 'C:\LoreServer\config', 'User')
 ```
+
+To have it running from the moment you sign in, put a shortcut to `FlexLore.exe --start-server` in your Startup folder (`shell:startup`). It starts the server in the background, or does nothing if it is running already.
+
+To stop the server, run `FlexLore.exe --stop-server`. It sends the server Ctrl+C, as pressing it in the server's window would, so the server saves its store before it closes. Ending `loreserver.exe` in Task Manager doesn't give it that chance.
 
 A server on another PC is left alone.
 
@@ -60,6 +64,8 @@ The menu is registered for the current user only (no admin rights). It points at
 FlexLore commit <path>
 FlexLore update <path>
 FlexLore browse <path>
+FlexLore --start-server
+FlexLore --stop-server
 ```
 
 `<path>` can be any file or folder inside a Lore repository. FlexLore finds the repository by looking for `.lore` in that folder and the folders above it.

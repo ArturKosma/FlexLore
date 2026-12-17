@@ -5,6 +5,8 @@ static class Program
     const string Usage =
         "FlexLore --register\tAdd the Lore menu to Explorer\n" +
         "FlexLore --unregister\tRemove it\n\n" +
+        "FlexLore --start-server\tStart the Lore server in the background\n" +
+        "FlexLore --stop-server\tStop it\n\n" +
         "FlexLore commit <path>\n" +
         "FlexLore update <path>\n" +
         "FlexLore browse <path>";
@@ -41,6 +43,21 @@ static class Program
             ShellMenu.Unregister();
             Info("Lore menu removed.");
             return 0;
+        }
+        if (cmd == "--start-server")
+        {
+            // Run from the Startup folder at sign-in, so it says nothing unless the server can't be started.
+            string problem = LoreServer.StartInBackground();
+            if (problem == null) return 0;
+            Warn(problem);
+            return 5;
+        }
+        if (cmd == "--stop-server")
+        {
+            bool stopped = LoreServer.Stop(out string message);
+            if (stopped) Info(message);
+            else Warn(message);
+            return stopped ? 0 : 5;
         }
         if (args.Length < 2 || (cmd != "commit" && cmd != "update" && cmd != "browse"))
         {
