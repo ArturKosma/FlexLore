@@ -14,7 +14,7 @@ Right-click in Explorer and pick **Lore**:
 
 FlexLore is a thin layer over the `lore` command line (`lore -j` JSON output). It keeps no state of its own.
 
-The windows follow the Windows light or dark setting. While Update or Commit runs, lore's own output is under **Details**; it opens by itself when something fails.
+The windows follow the Windows light or dark setting. While Update or Commit runs, a bar shows how much of the data is done. When lore has been through all of it, it still has to send and save the rest, which it doesn't report on: the window then says **Finishing…** and counts the time. What lore says along the way is under **Details**; it opens by itself when something fails.
 
 ## Requirements
 

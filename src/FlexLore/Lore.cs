@@ -1,8 +1,8 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace FlexLore;
 
@@ -94,6 +94,9 @@ sealed class RepoInfo
     public string Name = "", RemoteUrl = "";
 }
 
+/// <summary>How far a running lore command is with the bytes it has to read, send or write.</summary>
+readonly record struct LoreProgress(long Done, long Total);
+
 /// <summary>Runs the lore CLI and reads its JSON output.</summary>
 static class Lore
 {
@@ -149,7 +152,7 @@ static class Lore
         return slash < 0 ? "." : rel[..slash];
     }
 
-    static ProcessStartInfo StartInfo(string root, IEnumerable<string> args, bool json)
+    static ProcessStartInfo StartInfo(string root, IEnumerable<string> args)
     {
         var psi = new ProcessStartInfo(Exe)
         {
@@ -161,37 +164,52 @@ static class Lore
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
         };
-        psi.ArgumentList.Add(json ? "-j" : "-P");
+        psi.ArgumentList.Add("-j");
         psi.ArgumentList.Add("--non-interactive");
         foreach (string a in args) psi.ArgumentList.Add(a);
         return psi;
     }
+
+    /// <summary>The event on one line of <c>lore -j</c> output; null if the line isn't one.</summary>
+    static LoreEvent ParseEvent(string line)
+    {
+        line = line.Trim();
+        if (!line.StartsWith('{')) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            return new LoreEvent
+            {
+                Tag = doc.RootElement.Str("tagName"),
+                Data = doc.RootElement.TryGetProperty("data", out var d) ? d.Clone() : default,
+            };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The error message in lore's closing "complete" event; "" for any other event and on success.</summary>
+    static string ErrorOf(LoreEvent ev) =>
+        ev.Tag == "complete" && ev.Data.ValueKind == JsonValueKind.Object && ev.Data.TryGetProperty("error", out var err)
+            ? err.Str("message")
+            : "";
 
     /// <summary>Runs <c>lore -j args</c> and collects its JSON events.</summary>
     public static LoreResult Run(string root, params string[] args)
     {
         string serverProblem = LoreServer.EnsureRunning(root);
         var result = new LoreResult();
-        using var p = Process.Start(StartInfo(root, args, json: true));
+        using var p = Process.Start(StartInfo(root, args));
         Task<string> stderr = p.StandardError.ReadToEndAsync();
         string line;
         while ((line = p.StandardOutput.ReadLine()) != null)
         {
-            line = line.Trim();
-            if (!line.StartsWith('{')) continue;
-            try
-            {
-                using var doc = JsonDocument.Parse(line);
-                var ev = new LoreEvent
-                {
-                    Tag = doc.RootElement.Str("tagName"),
-                    Data = doc.RootElement.TryGetProperty("data", out var d) ? d.Clone() : default,
-                };
-                result.Events.Add(ev);
-                if (ev.Tag == "complete" && ev.Data.ValueKind == JsonValueKind.Object && ev.Data.TryGetProperty("error", out var err))
-                    result.Error = err.Str("message");
-            }
-            catch (JsonException) { }
+            var ev = ParseEvent(line);
+            if (ev == null) continue;
+            result.Events.Add(ev);
+            if (ev.Tag == "complete") result.Error = ErrorOf(ev);
         }
         p.WaitForExit();
         result.ExitCode = p.ExitCode;
@@ -201,22 +219,137 @@ static class Lore
         return result;
     }
 
-    static readonly Regex Ansi = new(@"\x1B\[[0-9;?]*[ -/]*[@-~]", RegexOptions.Compiled);
-
-    /// <summary>Runs <c>lore -P args</c>, passing each output line to <paramref name="onLine"/> as it arrives.</summary>
-    public static int RunStreaming(string root, IEnumerable<string> args, Action<string> onLine)
+    /// <summary>
+    /// Runs <c>lore -j args</c>, passing on what it says as lines of text and how far it is as it goes.
+    /// Both are called from background threads.
+    /// </summary>
+    public static int RunStreaming(string root, IEnumerable<string> args, Action<string> onLine, Action<LoreProgress> onProgress)
     {
         string serverProblem = LoreServer.EnsureRunning(root, onLine);
         if (serverProblem != null) onLine(serverProblem);
-        using var p = new Process { StartInfo = StartInfo(root, args, json: false) };
-        p.OutputDataReceived += (_, e) => { if (e.Data != null) onLine(Ansi.Replace(e.Data, "")); };
-        p.ErrorDataReceived += (_, e) => { if (e.Data != null) onLine(Ansi.Replace(e.Data, "")); };
+        using var p = new Process { StartInfo = StartInfo(root, args) };
+        p.ErrorDataReceived += (_, e) => { if (e.Data != null) onLine(e.Data); };
         p.Start();
-        p.BeginOutputReadLine();
         p.BeginErrorReadLine();
+
+        bool errorShown = false;
+        long movedBefore = -1;
+        string line;
+        while ((line = p.StandardOutput.ReadLine()) != null)
+        {
+            var ev = ParseEvent(line);
+            if (ev == null)
+            {
+                onLine(line);
+                continue;
+            }
+            if (ProgressOf(ev) is LoreProgress progress)
+            {
+                bool commit = ev.Tag.StartsWith("revisionCommit"), sync = ev.Tag.StartsWith("revisionSync");
+                if (commit || sync)
+                {
+                    // Lore counts a file once all of it is done, and works on many at a time, so with a few big
+                    // files its count stands still for long. What the process has read from the files (a commit)
+                    // or written to them (a sync) moves steadily.
+                    long moved = BytesMoved(p, written: sync);
+                    if (movedBefore < 0) movedBefore = moved;
+                    progress = progress with { Done = Math.Min(Math.Max(progress.Done, moved - movedBefore), progress.Total) };
+                }
+                onProgress(progress);
+            }
+            foreach (string text in Describe(ev)) onLine(text);
+            if (ev.Tag == "log" && ev.Data.Str("level") == "error") errorShown = true;
+            if (!errorShown && ErrorOf(ev) is { Length: > 0 } error) onLine("[Error] " + error);
+        }
         p.WaitForExit();
         return p.ExitCode;
     }
+
+    /// <summary>The bytes done and to do in a commit, push or sync event; null if it has none, or the total isn't known yet.</summary>
+    static LoreProgress? ProgressOf(LoreEvent ev)
+    {
+        var d = ev.Data;
+        LoreProgress progress;
+        switch (ev.Tag)
+        {
+            case "revisionCommitProgress" or "revisionCommitEnd":
+                if (!d.TryGetProperty("count", out d)) return null;
+                progress = new(d.Num("bytesTransferred"), d.Num("bytesTotal"));
+                break;
+            case "branchPushFragmentProgress":
+                progress = new(d.Num("bytesTransferred"), d.Num("bytesTotal"));
+                break;
+            case "revisionSyncProgress":
+                progress = new(d.Num("bytesUpdate"), d.Num("bytesUpdateTotal"));
+                break;
+            default:
+                return null;
+        }
+        // While lore is still finding files the total grows, and the bar would jump back.
+        bool totalKnown = !d.TryGetProperty("discoveryComplete", out _) || d.Flag("discoveryComplete");
+        return totalKnown && progress.Total > 0 ? progress : null;
+    }
+
+    /// <summary>What an event says, in words, for the Details box. Events that add nothing there give no lines.</summary>
+    static IEnumerable<string> Describe(LoreEvent ev)
+    {
+        var d = ev.Data;
+        switch (ev.Tag)
+        {
+            case "log":
+                string level = d.Str("level");
+                string prefix = level == "error" ? "[Error] " : level == "warn" ? "[Warning] " : "";
+                return (prefix + d.Str("message")).Split('\n');
+            case "fileStageEnd" when d.TryGetProperty("count", out var c):
+                return new[]
+                {
+                    $"Staged {c.Num("fileAddCount") + c.Num("fileModifyCount") + c.Num("fileDeleteCount") + c.Num("fileMoveCount")} files " +
+                    $"({c.Num("fileModifyCount")} modified, {c.Num("fileAddCount")} added, {c.Num("fileDeleteCount")} deleted, {c.Num("fileMoveCount")} moved)",
+                };
+            case "revisionCommitProgress" or "revisionCommitEnd" when d.TryGetProperty("count", out var c):
+                return new[] { $"Committed {c.Num("fileCount")}/{c.Num("fileTotal")} files, {Fmt.Size(c.Num("bytesTransferred"))} of {Fmt.Size(c.Num("bytesTotal"))}" };
+            case "revisionCommitRevision":
+                return new[] { $"Revision {d.Num("revisionNumber")}: {d.Str("revision")}" };
+            case "branchPushFragmentProgress" when d.Num("count") > 0:
+                return new[] { $"Sent {d.Num("complete")}/{d.Num("count")} pieces, {Fmt.Size(d.Num("bytesTransferred"))} of {Fmt.Size(d.Num("bytesTotal"))}" };
+            case "branchPushRevisionPushEnd":
+                return new[] { $"Pushed revision {d.Num("newRemoteRevisionNumber")}: {d.Str("newRemoteRevision")}" };
+            case "revisionSyncTarget":
+                return new[] { $"On branch {d.Str("branchName")}, revision {d.Num("sourceRevisionNumber")}. The server has revision {d.Num("targetRevisionNumber")}." };
+            case "revisionSyncProgress":
+                return new[]
+                {
+                    $"Updated {d.Num("fileUpdate")}/{d.Num("fileUpdateTotal")} files, {Fmt.Size(d.Num("bytesUpdate"))} of {Fmt.Size(d.Num("bytesUpdateTotal"))}, " +
+                    $"deleted {d.Num("fileDelete")}/{d.Num("fileDeleteTotal")}",
+                };
+            default:
+                return Array.Empty<string>();
+        }
+    }
+
+    /// <summary>Everything a running process has read, or written, so far; 0 if Windows won't say.</summary>
+    static long BytesMoved(Process p, bool written)
+    {
+        try
+        {
+            if (!GetProcessIoCounters(p.Handle, out var counters)) return 0;
+            return (long)(written ? counters.WriteTransferCount : counters.ReadTransferCount);
+        }
+        catch (InvalidOperationException)
+        {
+            return 0; // it has just ended
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoCounters
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetProcessIoCounters(IntPtr process, out IoCounters counters);
 
     /// <summary><c>lore status</c> for <paramref name="scope"/> (a relative path, "." for everything).</summary>
     public static RepoState Status(string root, string scope, bool scan, out string error)

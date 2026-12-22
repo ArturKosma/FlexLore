@@ -1,10 +1,12 @@
+using System.Diagnostics;
 using System.Text.RegularExpressions;
 
 namespace FlexLore;
 
 /// <summary>
-/// Runs lore commands one after another. One big word says what is happening and then how it ended;
-/// lore's own output is folded away under "Details", and opens by itself when something fails.
+/// Runs lore commands one after another. One big word says what is happening and then how it ended, with
+/// a bar and the bytes done under it; what lore says is folded away under "Details", and opens by itself
+/// when something fails.
 /// </summary>
 sealed class ProgressForm : BaseForm
 {
@@ -14,13 +16,17 @@ sealed class ProgressForm : BaseForm
     readonly string root, busyTitle, doneTitle, failTitle;
     readonly IReadOnlyList<Step> steps;
     readonly Label heading, detail;
-    readonly ProgressBar bar;
+    readonly ThinBar bar;
     readonly LinkLabel toggle;
     readonly Panel logCard;
     readonly TextBox log;
     readonly TableLayoutPanel top, bottom;
     readonly Button close;
     readonly List<string> lines = new();
+    // Runs from the moment lore has been through every byte until it ends, which it says nothing about.
+    readonly Stopwatch finishing = new();
+    readonly System.Windows.Forms.Timer finishingTick = new() { Interval = 500 };
+    long finishedBytes;
     bool running, detailsShown;
 
     public bool Succeeded { get; private set; }
@@ -38,8 +44,9 @@ sealed class ProgressForm : BaseForm
         MinimumSize = new Size(440, 200);
 
         heading = new Label { AutoSize = true, Dock = DockStyle.Fill, Font = Theme.Title, Margin = new Padding(0, 0, 0, 4), Text = busyTitle };
-        detail = new Label { AutoSize = true, Dock = DockStyle.Fill, ForeColor = Theme.Muted, Margin = new Padding(0) };
-        bar = new ProgressBar { Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 30, Dock = DockStyle.Fill, Height = 4, Margin = new Padding(0, 16, 0, 0) };
+        detail = new Label { AutoSize = true, Dock = DockStyle.Fill, ForeColor = Theme.Muted, Margin = new Padding(0), Text = " " }; // a space keeps the line's height
+        bar = new ThinBar { Dock = DockStyle.Fill, Height = 6, Margin = new Padding(0, 14, 0, 0) };
+        finishingTick.Tick += (_, _) => ShowFinishing();
         toggle = new LinkLabel
         {
             AutoSize = true,
@@ -56,7 +63,6 @@ sealed class ProgressForm : BaseForm
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         top.Controls.Add(heading, 0, 0);
         top.Controls.Add(detail, 0, 1);
-        detail.Visible = false; // only the end result has a second line
         top.Controls.Add(bar, 0, 2);
         top.Controls.Add(toggle, 0, 3);
 
@@ -143,7 +149,7 @@ sealed class ProgressForm : BaseForm
             foreach (var step in steps)
             {
                 Append("> lore " + string.Join(" ", step.Args).Replace('\n', ' '));
-                int code = Lore.RunStreaming(root, step.Args, Append);
+                int code = Lore.RunStreaming(root, step.Args, Append, ShowProgress);
                 if (code != 0)
                 {
                     Append($"lore stopped with error code {code}.");
@@ -156,6 +162,7 @@ sealed class ProgressForm : BaseForm
 
         long revision = failed == null ? await Task.Run(() => Lore.Status(root, ".", scan: false, out _).Revision) : 0;
         running = false;
+        finishingTick.Stop();
         Succeeded = failed == null;
         bar.Visible = false;
         if (Succeeded)
@@ -176,6 +183,40 @@ sealed class ProgressForm : BaseForm
         SetDetails(detailsShown || !Succeeded); // the text changed height; a failure also opens the details
     }
 
+    // Less than this is over before a bar can be read; after a commit, the push sends a few hundred bytes.
+    const long SmallestShown = 1024 * 1024;
+
+    void ShowProgress(LoreProgress progress)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() => ShowProgress(progress)));
+            return;
+        }
+        if (!running) return;
+        if (progress.Done >= progress.Total)
+        {
+            finishedBytes = Math.Max(finishedBytes, progress.Total);
+            if (finishing.IsRunning) return;
+            finishing.Restart();
+            finishingTick.Start();
+            bar.Value = null;
+            ShowFinishing();
+        }
+        else if (progress.Total >= SmallestShown)
+        {
+            finishing.Reset();
+            finishingTick.Stop();
+            double part = (double)progress.Done / progress.Total;
+            bar.Value = part;
+            detail.Text = $"{Math.Floor(part * 100)}%  ·  {Fmt.Size(progress.Done)} of {Fmt.Size(progress.Total)}";
+        }
+    }
+
+    /// <summary>Lore still has to send and save what it read, without saying how far it is: the running time shows it isn't stuck.</summary>
+    void ShowFinishing() => detail.Text = $"{Fmt.Size(finishedBytes)} done. Finishing…  {finishing.Elapsed:m\\:ss}";
+
     string FailureText(Step failed)
     {
         string all = string.Join("\n", lines).ToLowerInvariant();
@@ -192,6 +233,12 @@ sealed class ProgressForm : BaseForm
         // Stopping lore half way could leave the repository mid-operation, so the window stays until it ends.
         if (running) e.Cancel = true;
         base.OnFormClosing(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) finishingTick.Dispose();
+        base.Dispose(disposing);
     }
 
     static readonly Regex Counter = new(@"\d+\s*/\s*\d+|\d+(\.\d+)?\s*%", RegexOptions.Compiled);
@@ -211,7 +258,7 @@ sealed class ProgressForm : BaseForm
             return;
         }
         line = line.TrimEnd();
-        // Lore redraws progress counters ("Committed 3/9 files ...") on new lines: keep only the latest one.
+        // Progress counters ("Committed 3/9 files ...") come many times a second: keep only the latest one.
         if (lines.Count > 0 && Counter.IsMatch(line) && Counter.IsMatch(lines[^1]) && Prefix(line) == Prefix(lines[^1]))
             lines[^1] = line;
         else
